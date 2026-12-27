@@ -21,15 +21,21 @@
 
 #include "../../block/blocks.h"
 #include "../../graphics/gfx_util.h"
+#include "../../graphics/gfx_settings.h"
 #include "../../graphics/gui_util.h"
 #include "../../graphics/render_model.h"
 #include "../../network/server_interface.h"
+#include "../../network/server_local.h"
 #include "../../particle.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
 #include "../game_state.h"
+#include "../../lodepng/lodepng.h"
+#include "../../sound/sounds.h"
+#include "../../daytime.h"
 
 #include <malloc.h>
+
 
 static void screen_ingame_reset(struct screen* s, int width, int height) {
 	input_pointer_enable(false);
@@ -39,6 +45,23 @@ static void screen_ingame_reset(struct screen* s, int width, int height) {
 }
 
 void screen_ingame_render3D(struct screen* s, mat4 view) {
+
+	if (gstate.world_loaded && gstate.camera_hit.entity_hit) {
+    struct entity *e = *dict_entity_get(gstate.entities,
+                                        gstate.camera_hit.entity_id);
+		if (e) {
+			if (e->type != 0 && e->type != 1){
+			gfx_blending(MODE_BLEND);
+			gfx_alpha_test(false);
+
+			gutil_entity_selection(view, e);
+
+			gfx_blending(MODE_OFF);
+			gfx_alpha_test(true);
+			}
+		}
+	}
+
 	if(gstate.world_loaded && gstate.camera_hit.hit) {
 		struct block_data blk
 			= world_get_block(&gstate.world, gstate.camera_hit.x,
@@ -62,6 +85,8 @@ void screen_ingame_render3D(struct screen* s, mat4 view) {
 		gfx_blending(MODE_OFF);
 		gfx_alpha_test(true);
 	}
+
+
 
 	float place_lerp = 0.0F;
 	size_t slot = inventory_get_hotbar(
@@ -112,7 +137,9 @@ void screen_ingame_render3D(struct screen* s, mat4 view) {
 								   -0.72F - sinHalfCircle * 0.2F});
 		glm_rotate_y(model, glm_rad(45.0F), model);
 		glm_rotate_y(model, glm_rad(-sinHalfCircleWeird * 20.0F), model);
+		#ifdef GFX_3D_ELEMENTS
 		glm_rotate_z(model, glm_rad(-sinf(sqrtLerpPI) * 20.0F), model);
+		#endif
 		glm_rotate_x(model, glm_rad(-sinf(sqrtLerpPI) * 80.0F), model);
 
 		glm_scale_uni(model, 0.4F);
@@ -155,6 +182,59 @@ void screen_ingame_render3D(struct screen* s, mat4 view) {
 }
 
 static void screen_ingame_update(struct screen* s, float dt) {
+	// left click interaction
+	if (gstate.camera_hit.entity_hit
+	    && input_pressed(IB_ACTION1)
+	    && !gstate.digging.active)
+	{
+	    struct entity **ptr = dict_entity_get(
+	        gstate.entities,
+	        gstate.camera_hit.entity_id
+	    );
+	    if (ptr) {
+	        struct entity *e = *ptr;
+	        if (e && e->onLeftClick) {
+	            e->onLeftClick(e);
+	            // Optionele punch‐animatie (zoals eerder)
+	            struct item_data held;
+	            if (inventory_get_hotbar_item(
+	                   windowc_get_latest(gstate.windows[WINDOWC_INVENTORY]), &held))
+	            {
+	                gstate.held_item_animation.punch.start = time_get();
+	                gstate.held_item_animation.punch.place = false;
+	            }
+	            return;
+	        }
+	    }
+	}
+
+	// right click interaction met entity via dict_entity_get
+	if (gstate.camera_hit.entity_hit
+	    && input_pressed(IB_ACTION2)
+	    && !gstate.digging.active)
+	{
+	    struct entity **ptr = dict_entity_get(
+	        gstate.entities,
+	        gstate.camera_hit.entity_id
+	    );
+	    if (ptr) {
+	        struct entity *e = *ptr;
+	        if (e && e->onRightClick) {
+	            e->onRightClick(e);
+	            struct item_data held;
+	            if (inventory_get_hotbar_item(
+	                   windowc_get_latest(gstate.windows[WINDOWC_INVENTORY]), &held))
+	            {
+	                gstate.held_item_animation.punch.start = time_get();
+	                gstate.held_item_animation.punch.place = false;
+	            }
+	            return;
+	        }
+	    }
+	}
+
+
+// block place
 	if(gstate.camera_hit.hit && input_pressed(IB_ACTION2)
 	   && !gstate.digging.active) {
 		svin_rpc_send(&(struct server_rpc) {
@@ -165,13 +245,34 @@ static void screen_ingame_update(struct screen* s, float dt) {
 			.payload.block_place.side = gstate.camera_hit.side,
 		});
 
+		struct item_data it;
+
+		struct block_data bd = world_get_block(&gstate.world, gstate.camera_hit.x, gstate.camera_hit.y, gstate.camera_hit.z);
+
 		if(inventory_get_hotbar_item(
-			   windowc_get_latest(gstate.windows[WINDOWC_INVENTORY]), NULL)) {
+			   windowc_get_latest(gstate.windows[WINDOWC_INVENTORY]), &it)) {
 			gstate.held_item_animation.punch.start = time_get();
 			gstate.held_item_animation.punch.place = true;
+
+
+			if(blocks[bd.type] && !blocks[bd.type]->onRightClick){
+				if (it.id < 256 && blocks[it.id]) {
+					struct block_data placed = { .type = it.id };
+					struct block_info info = {
+						.block = &placed, .neighbours = NULL,
+						.x = gstate.camera_hit.x,
+						.y = gstate.camera_hit.y,
+						.z = gstate.camera_hit.z,
+					};
+					sound_place(blocks[it.id]->getMaterial(&info));
+				};
+			}
+
+
 		}
 	}
 
+	// block dig
 	if(gstate.digging.active) {
 		struct block_data blk
 			= world_get_block(&gstate.world, gstate.digging.x, gstate.digging.y,
@@ -219,8 +320,14 @@ static void screen_ingame_update(struct screen* s, float dt) {
 		if(input_released(IB_ACTION1))
 			gstate.digging.active = false;
 	} else {
+		struct entity **ptr = dict_entity_get(
+	        gstate.entities,
+	        gstate.camera_hit.entity_id
+	    );
 		if(gstate.camera_hit.hit && input_held(IB_ACTION1)
 		   && time_diff_ms(gstate.digging.cooldown, time_get()) >= 250) {
+			struct entity *e = *ptr;
+		    e->data.local_player.mine_ticks = 9;
 			gstate.digging.active = true;
 			gstate.digging.start = time_get();
 			gstate.digging.x = gstate.camera_hit.x;
@@ -248,6 +355,16 @@ static void screen_ingame_update(struct screen* s, float dt) {
 			struct block_data blk
 				= world_get_block(&gstate.world, gstate.camera_hit.x,
 								  gstate.camera_hit.y, gstate.camera_hit.z);
+
+			if(blocks[blk.type]) {
+				struct block_info info = {
+					.block = &blk, .neighbours = NULL,
+					.x = gstate.camera_hit.x,
+					.y = gstate.camera_hit.y,
+					.z = gstate.camera_hit.z,
+				};
+				sound_mine(blocks[blk.type]->getMaterial(&info));
+			}
 
 			struct block_data neighbours[6];
 
@@ -321,10 +438,32 @@ static void screen_ingame_update(struct screen* s, float dt) {
 		});
 	}
 
+	if(input_pressed(IB_SCREENSHOT)) {
+		sound_screenshot(true);
+
+		size_t width, height;
+		gfx_copy_framebuffer(NULL, &width, &height);
+
+		void* image = malloc(width * height * 4);
+
+		if(image) {
+			gfx_copy_framebuffer(image, &width, &height);
+
+			char name[64];
+			snprintf(name, sizeof(name), "screenshots/%ld.png", (long)time(NULL));
+
+			lodepng_encode32_file(name, image, width, height);
+			free(image);
+		}
+
+	}
+
 	if(input_pressed(IB_HOME)) {
-		screen_set(&screen_select_world);
+		screen_set(&screen_pause);
+		gstate.paused = true;
+
 		svin_rpc_send(&(struct server_rpc) {
-			.type = SRPC_UNLOAD_WORLD,
+			.type = SRPC_TOGGLE_PAUSE,
 		});
 	}
 
@@ -334,11 +473,13 @@ static void screen_ingame_update(struct screen* s, float dt) {
 
 static void screen_ingame_render2D(struct screen* s, int width, int height) {
 	char str[64];
-	sprintf(str, GAME_NAME " Alpha %i.%i.%i (impl. B1.7.3)", VERSION_MAJOR,
-			VERSION_MINOR, VERSION_PATCH);
+#ifndef NDEBUG
+
+	sprintf(str, GAME_NAME " Alpha %i.%i.%i_f%i (impl. B1.7.3)", VERSION_MAJOR,
+			VERSION_MINOR, VERSION_PATCH, VERSION_FORK);
 	gutil_text(4, 4 + 17 * 0, str, 16, true);
 
-#ifndef NDEBUG
+
 	sprintf(str, "%0.1f fps, wait: gpu %0.1fms, vsync %0.1fms",
 			gstate.stats.fps, gstate.stats.dt_gpu * 1000.0F,
 			gstate.stats.dt_vsync * 1000.0F);
@@ -352,7 +493,33 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 			glm_deg(gstate.camera.ry));
 	gutil_text(4, 4 + 17 * 3, str, 16, true);
 
-	if(gstate.camera_hit.hit) {
+float time = gstate.world_time + time_diff_s(gstate.world_time_start, time_get()) * 1000.0f / 50.0f;
+float day_ticks = fmodf(time, 24000.0f);
+float angle = daytime_celestial_angle(day_ticks / 24000.0f);
+sprintf(str, "time: %.0f (%.0f)  angle: %.3f", time, day_ticks, angle);
+	gutil_text(4, 4 + 17 * 4, str, 16, true);
+
+	if (gstate.camera_hit.entity_hit) {
+		struct entity **ptr = dict_entity_get(
+		    gstate.entities,
+		    gstate.camera_hit.entity_id
+		);
+		if (ptr) {
+		    struct entity *e = *ptr;
+		    const char *ename = e->name;
+		    sprintf(str, "(%i, %i, %i), %s (%u)",
+		            gstate.camera_hit.x,
+		            gstate.camera_hit.y,
+		            gstate.camera_hit.z,
+		            ename, e->id);
+		} else {
+		    sprintf(str, "(%i, %i, %i)",
+		            gstate.camera_hit.x,
+		            gstate.camera_hit.y,
+		            gstate.camera_hit.z);
+		}
+		gutil_text(4, 4 + 17 * 5, str, 16, true);
+	} else	if(gstate.camera_hit.hit) {
 		struct block_data bd
 			= world_get_block(&gstate.world, gstate.camera_hit.x,
 							  gstate.camera_hit.y, gstate.camera_hit.z);
@@ -367,9 +534,31 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 
 	int icon_offset = 32;
 	icon_offset += gutil_control_icon(icon_offset, IB_INVENTORY, "Inventory");
+	icon_offset += gutil_control_icon(icon_offset, IB_SCREENSHOT, "ScreenShot");
 	icon_offset += gutil_control_icon(icon_offset, IB_JUMP, "Jump");
+	icon_offset += gutil_control_icon(icon_offset, IB_SCREENSHOT, "ScreenShot");
 
-	if(gstate.camera_hit.hit) {
+	if (gstate.camera_hit.entity_hit) {
+	    struct entity **ptr = dict_entity_get(
+	        gstate.entities,
+	        gstate.camera_hit.entity_id
+	    );
+	    if (ptr) {
+	        struct entity *e = *ptr;
+	        if (e->leftClickText) {
+	            icon_offset += gutil_control_icon(icon_offset,
+	                                              IB_ACTION1,
+	                                              e->leftClickText);
+	        }
+	        if (e->rightClickText) {
+	            icon_offset += gutil_control_icon(icon_offset,
+	                                              IB_ACTION2,
+	                                              e->rightClickText);
+	        }
+	    }
+	}
+
+	else if (gstate.camera_hit.hit) {
 		struct item_data item;
 		struct block_data bd
 			= world_get_block(&gstate.world, gstate.camera_hit.x,
@@ -390,7 +579,7 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 		icon_offset += gutil_control_icon(icon_offset, IB_ACTION1, "Punch");
 	}
 
-	icon_offset += gutil_control_icon(icon_offset, IB_HOME, "Save & quit");
+	icon_offset += gutil_control_icon(icon_offset, IB_HOME, "Pause");
 
 	// draw hotbar
 	gfx_bind_texture(&texture_gui2);
@@ -422,14 +611,27 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 							  gstate.windows[WINDOWC_INVENTORY])),
 				  height - 32 * 8 / 5 - 23 * 2, 208, 0, 24, 24, 24 * 2, 24 * 2);
 
-	for(int k = 0; k < 10; k++) {
-		// draw hearts
+	for(int k = 0; k < MAX_PLAYER_HEALTH/HEALTH_PER_HEART; k++) {
+		// draw black hearts
 		gutil_texquad((width - 182 * 2) / 2 + k * 8 * 2,
-					  height - 32 * 8 / 5 - (22 + 10) * 2, 16, 229, 9, 9, 9 * 2,
+				  height - 32 * 8 / 5 - (22 + 10) * 2, 16, 229, 9, 9, 9 * 2,
 					  9 * 2);
+	}
+	for(int k = 0; k < (gstate.local_player->health/HEALTH_PER_HEART); k++) {
+		// draw red hearts
 		gutil_texquad((width - 182 * 2) / 2 + k * 8 * 2,
 					  height - 32 * 8 / 5 - (22 + 10) * 2, 52, 229, 9, 9, 9 * 2,
-					  9 * 2);
+				  9 * 2);
+	}
+
+	// draw oxygen bar if underwater
+	if(gstate.in_water && gstate.oxygen >= OXYGEN_THRESHOLD) {
+		for(int k = 0; k < ((gstate.oxygen - OXYGEN_THRESHOLD) / 32); k++) {
+			gutil_texquad((width - 182 * 2) / 2 + k * 8 * 2,
+							height - 40 * 8 / 5 - (22 + 10) * 2, 17, 249, 9, 9, 9 * 2,
+						9 * 2);
+
+		}
 	}
 }
 

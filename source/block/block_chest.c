@@ -17,6 +17,11 @@
 	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <math.h>
+
+#include "../network/client_interface.h"
+#include "../network/inventory_logic.h"
+#include "../network/server_local.h"
 #include "blocks.h"
 
 static enum block_material getMaterial(struct block_info* this) {
@@ -35,75 +40,155 @@ getSideMask(struct block_info* this, enum side side, struct block_info* it) {
 	return face_occlusion_full();
 }
 
+static enum side front_side(uint8_t metadata) {
+	switch(metadata) {
+		case 3: return SIDE_BACK;
+		case 4: return SIDE_LEFT;
+		case 5: return SIDE_RIGHT;
+		case 2:
+		default: return SIDE_FRONT;
+	}
+}
+
+// Side of the chest on the viewer's left when looking at its front.
+static enum side left_side(enum side front) {
+	switch(front) {
+		case SIDE_FRONT: return SIDE_RIGHT;
+		case SIDE_BACK: return SIDE_LEFT;
+		case SIDE_LEFT: return SIDE_FRONT;
+		case SIDE_RIGHT: return SIDE_BACK;
+		default: return SIDE_RIGHT;
+	}
+}
+
 static uint8_t getTextureIndex(struct block_info* this, enum side side) {
-	struct block_data* right = this->neighbours + SIDE_RIGHT;
-	struct block_data* left = this->neighbours + SIDE_LEFT;
-	struct block_data* back = this->neighbours + SIDE_BACK;
-	struct block_data* front = this->neighbours + SIDE_FRONT;
+	enum side front = front_side(this->block->metadata);
+	enum side back = blocks_side_opposite(front);
+	bool left_half = false;
+	bool right_half = false;
 
-	// TODO: double chest wrong orientation
+	if(this->neighbours) {
+		enum side left = left_side(front);
+		enum side right = blocks_side_opposite(left);
+		struct block_data* nl = this->neighbours + left;
+		struct block_data* nr = this->neighbours + right;
 
-	if(right->type == this->block->type) {
-		switch(side) {
-			case SIDE_TOP:
-			case SIDE_BOTTOM: return tex_atlas_lookup(TEXAT_CHEST_TOP);
-			case SIDE_BACK: return tex_atlas_lookup(TEXAT_CHEST_FRONT_1);
-			case SIDE_FRONT: return tex_atlas_lookup(TEXAT_CHEST_BACK_2);
-			default: return tex_atlas_lookup(TEXAT_CHEST_SIDE);
-		}
+		// A chest on the viewer's right makes this block the left half.
+		if(nr->type == this->block->type
+		   && nr->metadata == this->block->metadata)
+			left_half = true;
+		else if(nl->type == this->block->type
+				&& nl->metadata == this->block->metadata)
+			right_half = true;
 	}
 
-	if(left->type == this->block->type) {
-		switch(side) {
-			case SIDE_TOP:
-			case SIDE_BOTTOM: return tex_atlas_lookup(TEXAT_CHEST_TOP);
-			case SIDE_BACK: return tex_atlas_lookup(TEXAT_CHEST_FRONT_2);
-			case SIDE_FRONT: return tex_atlas_lookup(TEXAT_CHEST_BACK_1);
-			default: return tex_atlas_lookup(TEXAT_CHEST_SIDE);
-		}
+	if(side == SIDE_TOP || side == SIDE_BOTTOM)
+		return tex_atlas_lookup(TEXAT_CHEST_TOP);
+
+	if(side == front) {
+		if(left_half)
+			return tex_atlas_lookup(TEXAT_CHEST_FRONT_1);
+		if(right_half)
+			return tex_atlas_lookup(TEXAT_CHEST_FRONT_2);
+		return tex_atlas_lookup(TEXAT_CHEST_FRONT_SINGLE);
 	}
 
-	if(back->type == this->block->type) {
-		switch(side) {
-			case SIDE_TOP:
-			case SIDE_BOTTOM: return tex_atlas_lookup(TEXAT_CHEST_TOP);
-			case SIDE_RIGHT: return tex_atlas_lookup(TEXAT_CHEST_FRONT_2);
-			case SIDE_LEFT: return tex_atlas_lookup(TEXAT_CHEST_BACK_1);
-			default: return tex_atlas_lookup(TEXAT_CHEST_SIDE);
-		}
+	if(side == back) {
+		if(left_half)
+			return tex_atlas_lookup(TEXAT_CHEST_BACK_2);
+		if(right_half)
+			return tex_atlas_lookup(TEXAT_CHEST_BACK_1);
 	}
 
-	if(front->type == this->block->type) {
-		switch(side) {
-			case SIDE_TOP:
-			case SIDE_BOTTOM: return tex_atlas_lookup(TEXAT_CHEST_TOP);
-			case SIDE_RIGHT: return tex_atlas_lookup(TEXAT_CHEST_FRONT_1);
-			case SIDE_LEFT: return tex_atlas_lookup(TEXAT_CHEST_BACK_2);
-			default: return tex_atlas_lookup(TEXAT_CHEST_SIDE);
-		}
-	}
+	return tex_atlas_lookup(TEXAT_CHEST_SIDE);
+}
 
-	uint8_t tex[SIDE_MAX] = {
-		[SIDE_TOP] = tex_atlas_lookup(TEXAT_CHEST_TOP),
-		[SIDE_BOTTOM] = tex_atlas_lookup(TEXAT_CHEST_TOP),
-		[SIDE_BACK] = tex_atlas_lookup(TEXAT_CHEST_SIDE),
-		[SIDE_FRONT] = tex_atlas_lookup(TEXAT_CHEST_SIDE),
-		[SIDE_LEFT] = tex_atlas_lookup(TEXAT_CHEST_SIDE),
-		[SIDE_RIGHT] = tex_atlas_lookup(TEXAT_CHEST_SIDE),
+static void onRightClick(struct server_local* s, struct item_data* it,
+						 struct block_info* where, struct block_info* on,
+						 enum side on_side) {
+	if(s->player.active_inventory == &s->player.inventory) {
+		clin_rpc_send(&(struct client_rpc) {
+			.type = CRPC_OPEN_WINDOW,
+			.payload.window_open.window = WINDOWC_CHEST,
+			.payload.window_open.type = WINDOW_TYPE_CHEST,
+			.payload.window_open.slot_count = CHEST_SIZE,
+		});
+
+		struct inventory* inv = malloc(sizeof(struct inventory));
+		inventory_create(inv, &inventory_logic_chest, s, CHEST_SIZE, on->x,
+						 on->y, on->z);
+		s->player.active_inventory = inv;
+	}
+}
+
+static bool onItemPlace(struct server_local* s, struct item_data* it,
+						struct block_info* where, struct block_info* on,
+						enum side on_side) {
+	// Chest metadata 2-5 is the facing direction, matching Beta 1.7.3.
+	uint8_t metadata = 2;
+	double dx = s->player.x - (where->x + 0.5);
+	double dz = s->player.z - (where->z + 0.5);
+
+	if(fabs(dx) > fabs(dz))
+		metadata = dx >= 0 ? 5 : 4;
+	else
+		metadata = dz >= 0 ? 3 : 2;
+
+	struct block_data blk = (struct block_data) {
+		.type = it->id,
+		.metadata = metadata,
+		.sky_light = 0,
+		.torch_light = 0,
 	};
 
-	if(left->type && !right->type)
-		tex[SIDE_RIGHT] = tex_atlas_lookup(TEXAT_CHEST_FRONT_SINGLE);
-	else if(right->type && !left->type)
-		tex[SIDE_LEFT] = tex_atlas_lookup(TEXAT_CHEST_FRONT_SINGLE);
-	else if(front->type && !back->type)
-		tex[SIDE_BACK] = tex_atlas_lookup(TEXAT_CHEST_FRONT_SINGLE);
-	else if(back->type && !front->type)
-		tex[SIDE_FRONT] = tex_atlas_lookup(TEXAT_CHEST_FRONT_SINGLE);
-	else
-		tex[SIDE_BACK] = tex_atlas_lookup(TEXAT_CHEST_FRONT_SINGLE);
+	struct block_info blk_info = *where;
+	blk_info.block = &blk;
 
-	return tex[side];
+	if(entity_local_player_block_collide(
+		   (vec3) {s->player.x, s->player.y, s->player.z}, &blk_info))
+		return false;
+
+	for(int i = 0; i < MAX_CHESTS; i++) {
+		if(s->chest_pos[i].y < 0) {
+			s->chest_pos[i].x = where->x;
+			s->chest_pos[i].y = where->y;
+			s->chest_pos[i].z = where->z;
+			memset(&s->chest_items[i], 0, 27 * sizeof(struct item_data));
+			server_world_set_block(s, where->x, where->y, where->z, blk);
+			return true;
+		}
+	}
+
+	puts("Too many chests");
+	return false;
+}
+
+static size_t getDroppedItem(struct block_info* this, struct item_data* it,
+							 struct random_gen* g, struct server_local* s) {
+	if(it) {
+		it->id = this->block->type;
+		it->durability = 0;
+		it->count = 1;
+	} else { //only free chest on first run of getDroppedItem
+		for(int i = 0; i < MAX_CHESTS; i++) {
+			if(s->chest_pos[i].x == this->x
+			   && s->chest_pos[i].y == this->y
+			   && s->chest_pos[i].z == this->z) {
+				for(int j = 0; j < MAX_CHEST_SLOTS; j++) {
+					if(s->chest_items[i][j].id) {
+						server_local_spawn_item(
+							(vec3) {this->x + 0.5F, this->y + 0.5F,
+									this->z + 0.5F},
+							&s->chest_items[i][j], false, s);
+					}
+				}
+				s->chest_pos[i].y = -1;
+				break;
+			}
+		}
+	}
+
+	return 1;
 }
 
 struct block block_chest = {
@@ -112,9 +197,9 @@ struct block block_chest = {
 	.getBoundingBox = getBoundingBox,
 	.getMaterial = getMaterial,
 	.getTextureIndex = getTextureIndex,
-	.getDroppedItem = block_drop_default,
+	.getDroppedItem = getDroppedItem,
 	.onRandomTick = NULL,
-	.onRightClick = NULL,
+	.onRightClick = onRightClick,
 	.transparent = false,
 	.renderBlock = render_block_full,
 	.renderBlockAlways = NULL,
@@ -132,44 +217,10 @@ struct block block_chest = {
 		.has_damage = false,
 		.max_stack = 64,
 		.renderItem = render_item_block,
-		.onItemPlace = block_place_default,
+		.onItemPlace = onItemPlace,
+		.fuel = 2,
 		.render_data.block.has_default = true,
-		.render_data.block.default_metadata = 0,
-		.render_data.block.default_rotation = 2,
-		.armor.is_armor = false,
-		.tool.type = TOOL_TYPE_ANY,
-	},
-};
-
-struct block block_locked_chest = {
-	.name = "Chest",
-	.getSideMask = getSideMask,
-	.getBoundingBox = getBoundingBox,
-	.getMaterial = getMaterial,
-	.getTextureIndex = getTextureIndex,
-	.getDroppedItem = block_drop_default,
-	.onRandomTick = NULL,
-	.onRightClick = NULL,
-	.transparent = false,
-	.renderBlock = render_block_full,
-	.renderBlockAlways = NULL,
-	.luminance = 15,
-	.double_sided = false,
-	.can_see_through = false,
-	.ignore_lighting = false,
-	.flammable = false,
-	.place_ignore = false,
-	.digging.hardness = 3750,
-	.digging.tool = TOOL_TYPE_AXE,
-	.digging.min = TOOL_TIER_ANY,
-	.digging.best = TOOL_TIER_MAX,
-	.block_item = {
-		.has_damage = false,
-		.max_stack = 64,
-		.renderItem = render_item_block,
-		.onItemPlace = block_place_default,
-		.render_data.block.has_default = true,
-		.render_data.block.default_metadata = 0,
+		.render_data.block.default_metadata = 2,
 		.render_data.block.default_rotation = 2,
 		.armor.is_armor = false,
 		.tool.type = TOOL_TYPE_ANY,

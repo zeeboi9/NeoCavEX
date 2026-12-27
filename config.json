@@ -1,7 +1,8 @@
 {
 	"paths": {
 		"texturepack": "assets",
-		"worlds": "saves"
+		"worlds": "saves",
+		"pictures": "screenshots"
 	},
 	"input": {
 		"player_forward": [0, 200, 910],
@@ -22,6 +23,6 @@
 		"gui_right": [3, 203, 903, 913, 923],
 		"gui_click": [4, 204],
 		"gui_click_alt": [5, 205],
-		"screenshot": [7],
+		"screenshot": [7]
 	}
 }

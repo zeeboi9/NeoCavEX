@@ -18,6 +18,11 @@
 */
 
 #include "blocks.h"
+#include "../network/server_local.h"
+#include "../network/client_interface.h"
+#include "../sound/sounds.h"
+#include "../game/game_state.h"
+
 
 static enum block_material getMaterial(struct block_info* this) {
 	return MATERIAL_ORGANIC;
@@ -39,6 +44,59 @@ static uint8_t getTextureIndex(struct block_info* this, enum side side) {
 	return tex_atlas_lookup(TEXAT_DIRT);
 }
 
+static void onRightClick(struct server_local* s, struct item_data* it,
+                         struct block_info* where, struct block_info* on,
+                         enum side on_side) {
+    if (it && items[it->id] && items[it->id]->tool.type == TOOL_TYPE_HOE) {
+        struct block_data above;
+        if (server_world_get_block(&s->world, on->x, on->y + 1, on->z, &above) &&
+            above.type == BLOCK_AIR) {
+            server_world_set_block(s, on->x, on->y, on->z, (struct block_data){
+                .type = BLOCK_FARMLAND,
+                .metadata = 0
+            });
+
+            return;
+        }
+    }
+
+    // Fallback: if it's not a hoe.. just place what you wanted to place
+    if ((!blocks[where->block->type]||
+		blocks[where->block->type]->place_ignore)&&
+		it && items[it->id] && items[it->id]->onItemPlace) {
+
+		if(!items[it->id]->onItemPlace(s, it, where, on, on_side)){
+			return;
+		}else{
+
+			size_t slot = inventory_get_hotbar(&s->player.inventory);
+			inventory_consume(&s->player.inventory, slot + INVENTORY_SLOT_HOTBAR);
+			clin_rpc_send(&(struct client_rpc) {
+				.type = CRPC_INVENTORY_SLOT,
+				.payload.inventory_slot.window = WINDOWC_INVENTORY,
+				.payload.inventory_slot.slot
+				= slot + INVENTORY_SLOT_HOTBAR,
+				.payload.inventory_slot.item
+				= s->player.inventory
+					  .items[slot + INVENTORY_SLOT_HOTBAR],
+			});
+			struct block_data placed = { .type = it->id };
+			struct block_info info = {
+				.block = &placed, .neighbours = NULL,
+				.x = gstate.camera_hit.x,
+				.y = gstate.camera_hit.y,
+				.z = gstate.camera_hit.z,
+			};
+			inventory_consume(&s->player.inventory, slot + INVENTORY_SLOT_HOTBAR);
+			sound_place(blocks[it->id]->getMaterial(&info));
+		}
+
+
+    }
+}
+
+
+
 struct block block_dirt = {
 	.name = "Dirt",
 	.getSideMask = getSideMask,
@@ -47,7 +105,7 @@ struct block block_dirt = {
 	.getTextureIndex = getTextureIndex,
 	.getDroppedItem = block_drop_default,
 	.onRandomTick = NULL,
-	.onRightClick = NULL,
+	.onRightClick = onRightClick,
 	.transparent = false,
 	.renderBlock = render_block_full,
 	.renderBlockAlways = NULL,
@@ -66,6 +124,7 @@ struct block block_dirt = {
 		.max_stack = 64,
 		.renderItem = render_item_block,
 		.onItemPlace = block_place_default,
+		.fuel = 0,
 		.render_data.block.has_default = false,
 		.armor.is_armor = false,
 		.tool.type = TOOL_TYPE_ANY,

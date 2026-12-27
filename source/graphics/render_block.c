@@ -18,6 +18,7 @@
 */
 
 #include <stdint.h>
+#include <math.h>
 
 #include "../block/blocks.h"
 #include "../chunk.h"
@@ -379,6 +380,66 @@ size_t render_block_cross(struct displaylist* d, struct block_info* this,
 	return 2;
 }
 
+size_t render_block_tree2d(struct displaylist* d, struct block_info* this,
+						  enum side side, struct block_info* it,
+						  uint8_t* vertex_light, bool count_only) {
+	if(side != SIDE_TOP)
+		return 0;
+
+	if(!count_only) {
+		int16_t x = W2C_COORD(this->x) * BLK_LEN;
+		int16_t y = W2C_COORD(this->y) * BLK_LEN;
+		int16_t z = W2C_COORD(this->z) * BLK_LEN;
+
+		if(blocks[this->block->type]
+			   ->render_block_data.cross_random_displacement) {
+			uint32_t seed
+				= hash_u32(this->x) ^ hash_u32(this->y) ^ hash_u32(this->z);
+			x += (seed & 0xFFFF) % 129 - 64;
+			z += (seed >> 16) % 129 - 64;
+		}
+
+		uint8_t tex
+			= blocks[this->block->type]->getTextureIndex(this, SIDE_TOP);
+		uint8_t tex_x = TEX_OFFSET(TEXTURE_X(tex));
+		uint8_t tex_y = TEX_OFFSET(TEXTURE_Y(tex));
+		uint8_t light = (MAX_U8(this->block->torch_light,
+								blocks[this->block->type]->luminance)
+						 << 4)
+			| this->block->sky_light;
+
+		int16_t tree_height = BLK_LEN*(6+2*(this->block->metadata & 1));
+
+		displaylist_pos(d, x, y, z);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x, tex_y + 16);
+		displaylist_pos(d, x, y + tree_height, z);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x, tex_y);
+		displaylist_pos(d, x + BLK_LEN, y + BLK_LEN, z + BLK_LEN);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x + 16, tex_y);
+		displaylist_pos(d, x + BLK_LEN, y, z + BLK_LEN);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x + 16, tex_y + 16);
+
+		displaylist_pos(d, x + BLK_LEN, y, z);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x, tex_y + 16);
+		displaylist_pos(d, x + BLK_LEN, y + tree_height, z);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x, tex_y);
+		displaylist_pos(d, x, y + tree_height, z + BLK_LEN);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x + 16, tex_y);
+		displaylist_pos(d, x, y, z + BLK_LEN);
+		displaylist_color(d, light);
+		displaylist_texcoord(d, tex_x + 16, tex_y + 16);
+	}
+
+	return 2;
+}
+
 size_t render_block_torch(struct displaylist* d, struct block_info* this,
 						  enum side side, struct block_info* it,
 						  uint8_t* vertex_light, bool count_only) {
@@ -586,7 +647,89 @@ size_t render_block_fluid(struct displaylist* d, struct block_info* this,
 	return 1;
 }
 
-size_t render_block_rail(struct displaylist* dl, struct block_info* this,
+
+size_t render_block_rail(struct displaylist* dl,
+                         struct block_info* this,
+                         enum side side,
+                         struct block_info* it,
+                         uint8_t* vertex_light,
+                         bool count_only) {
+    if (side != SIDE_TOP) return 0;
+    if (count_only)       return 1;
+
+    int16_t x = W2C_COORD(this->x);
+    int16_t y = W2C_COORD(this->y);
+    int16_t z = W2C_COORD(this->z);
+
+    uint8_t tex       = blocks[this->block->type]->getTextureIndex(this, side);
+    uint8_t luminance = blocks[this->block->type]->luminance;
+
+    uint8_t shape     = this->block->metadata & 0xF;
+    bool    is_slope  = (shape >= 2 && shape <= 5);
+    int     tex_rotate;
+
+    if (shape == 0) {
+        // NS
+        tex_rotate = 0;
+    } else if (shape == 1) {
+        // EW
+        tex_rotate = 1;
+    } else if (is_slope) {
+        // slopes: X‐slopes (2,3) 90°
+        tex_rotate = (shape == 2 || shape == 3) ? 1 : 0;
+    } else {
+        // curves 6–9: map 6->0°, 7->270°, 8->180°, 9->90°
+    	// `(shape-6)&3` is in [0..3], subtract from 4 then mod 4
+    	tex_rotate = (4 - ((shape - 6) & 3)) & 3;
+    }
+
+    bool is_curve = (shape >= 6 && shape <= 9);
+
+    if (is_curve && blocks[this->block->type]->render_block_data.rail_curved_possible) {
+        tex = tex_atlas_lookup(TEXAT_RAIL_CURVED);
+    }
+
+    uint8_t tx = TEX_OFFSET(TEXTURE_X(tex));
+    uint8_t ty = TEX_OFFSET(TEXTURE_Y(tex));
+    uint8_t uv[4][2] = {
+        { tx,      ty      },
+        { tx + 16, ty      },
+        { tx + 16, ty + 16 },
+        { tx,      ty + 16 },
+    };
+
+    // vertex heights: flat or sloped (16 = flat, 272 = 16+256)
+    uint16_t h[4] = {16, 16, 16, 16};
+    if (is_slope) {
+        switch (shape) {
+            case 2: h[1] = h[2] = 272; break;
+            case 3: h[0] = h[3] = 272; break;
+            case 4: h[0] = h[1] = 272; break;
+            case 5: h[2] = h[3] = 272; break;
+        }
+    }
+
+    for (int i = 0; i < 4; i++) {
+        int vi = (tex_rotate + i) & 3;
+        displaylist_pos(dl,
+            x * BLK_LEN + ((i == 1 || i == 2) ? BLK_LEN : 0),
+            y * BLK_LEN + h[i],
+            z * BLK_LEN + ((i >= 2) ? BLK_LEN : 0)
+        );
+        displaylist_color(dl,
+            DIM_LIGHT(vertex_light[4 + i], NULL, false, luminance)
+        );
+        displaylist_texcoord(dl,
+            uv[vi][0], uv[vi][1]
+        );
+    }
+
+    return 1;
+}
+
+// todo: This is currently mostly copied from block-rail. Adapt this to:
+// - show corner/intersection texture where needed
+size_t render_block_redstone_wire(struct displaylist* dl, struct block_info* this,
 						 enum side side, struct block_info* it,
 						 uint8_t* vertex_light, bool count_only) {
 	if(side != SIDE_TOP)
@@ -609,7 +752,7 @@ size_t render_block_rail(struct displaylist* dl, struct block_info* this,
 
 		uint16_t a = 16, b = 16, c = 16, d = 16;
 
-		switch(this->block->metadata & 0x7) {
+		/*switch(this->block->metadata & 0x7) {
 			case 1: tex_rotate = 1; break;
 			case 2:
 				b = 272;
@@ -629,7 +772,7 @@ size_t render_block_rail(struct displaylist* dl, struct block_info* this,
 				c = 272;
 				d = 272;
 				break;
-		}
+		}*/
 
 		if(blocks[this->block->type]->render_block_data.rail_curved_possible) {
 			switch(this->block->metadata) {
@@ -1399,6 +1542,62 @@ static size_t door_side_helper(struct displaylist* d, struct block_info* this,
 	return count;
 }
 
+static size_t sign_side_helper(struct displaylist* d, struct block_info* this,
+							   enum side front, enum side side,
+							   uint8_t* vertex_light, bool flip_front,
+							   bool flip_back, bool count_only) {
+	size_t count = 0;
+	uint8_t tex = blocks[this->block->type]->getTextureIndex(this, side);
+	uint8_t luminance = blocks[this->block->type]->luminance;
+	uint8_t tex_x = TEX_OFFSET(TEXTURE_X(tex));
+	uint8_t tex_y = TEX_OFFSET(TEXTURE_Y(tex));
+	int16_t x = W2C_COORD(this->x);
+	int16_t y = W2C_COORD(this->y);
+	int16_t z = W2C_COORD(this->z);
+
+	if(side == front) {
+		if(!count_only)
+			render_block_side(d, x, y, z, 64, 128, tex, luminance, true,
+							  BLK_LEN / 16 * 15, flip_front, 0, side,
+							  vertex_light);
+		count++;
+	} else if(side == blocks_side_opposite(front)) {
+		if(!count_only)
+			render_block_side(d, x, y, z, 64, 128, tex, luminance, true, 0,
+							  flip_back, 0, side, vertex_light);
+		count++;
+	} else if(side == SIDE_TOP || side == SIDE_BOTTOM) {
+		if(!count_only)
+			render_block_side_adv(
+				d, x * BLK_LEN + (front == SIDE_LEFT ? BLK_LEN / 16 * 15 : 0),
+				y * BLK_LEN + (side == SIDE_TOP ? (128+64) : 64),
+				z * BLK_LEN + (front == SIDE_FRONT ? BLK_LEN / 16 * 15 : 0),
+				(front == SIDE_LEFT || front == SIDE_RIGHT) ? BLK_LEN / 16 * 1 :
+															  BLK_LEN,
+				(front == SIDE_FRONT || front == SIDE_BACK) ? BLK_LEN / 16 * 1 :
+															  BLK_LEN,
+				tex_x + (front == SIDE_LEFT ? 15 : 0), tex_y,
+				side == SIDE_BOTTOM, 0, true, side, vertex_light, luminance);
+		count++;
+	} else {
+		if(!count_only)
+			render_block_side_adv(
+				d,
+				x * BLK_LEN + (side == SIDE_RIGHT ? BLK_LEN : 0)
+					+ (front == SIDE_LEFT ? BLK_LEN / 16 * 15 : 0),
+				y * BLK_LEN + 64,
+				z * BLK_LEN + (side == SIDE_BACK ? BLK_LEN : 0)
+					+ (front == SIDE_FRONT ? BLK_LEN / 16 * 15 : 0),
+				BLK_LEN / 16 * 1, BLK_LEN / 2, tex_x, tex_y, false, 0, true, side,
+				vertex_light, luminance);
+		count++;
+	}
+
+	return count;
+}
+
+
+
 size_t render_block_trapdoor(struct displaylist* d, struct block_info* this,
 							 enum side side, struct block_info* it,
 							 uint8_t* vertex_light, bool count_only) {
@@ -1424,6 +1623,131 @@ size_t render_block_trapdoor(struct displaylist* d, struct block_info* this,
 	return count;
 }
 
+size_t render_block_sign(struct displaylist* d, struct block_info* this,
+							 enum side side, struct block_info* it,
+							 uint8_t* vertex_light, bool count_only) {
+	size_t count = 0;
+
+	if(this->block->metadata) {
+		enum side facing;
+		switch(this->block->metadata) {
+			case 2: facing = SIDE_FRONT; break;
+			case 3: facing = SIDE_BACK;  break;
+			case 4: facing = SIDE_LEFT;  break;
+			case 5: facing = SIDE_RIGHT; break;
+		default: return 0;
+		}
+
+		count += sign_side_helper(d, this, facing, side,
+                          vertex_light, false, false, count_only);
+	} else {
+		if(!count_only)
+			render_block_side(
+				d, W2C_COORD(this->x), W2C_COORD(this->y), W2C_COORD(this->z),
+				0, BLK_LEN / 16 * 3,
+				blocks[this->block->type]->getTextureIndex(this, side),
+				blocks[this->block->type]->luminance, true, 0, false, 0, side,
+				vertex_light);
+		count++;
+	}
+
+	return count;
+}
+
+
+size_t render_block_sign_standing(struct displaylist* d,
+                                  struct block_info* this, enum side side,
+                                  struct block_info* it,
+                                  uint8_t* vertex_light, bool count_only) {
+    (void)it;
+    (void)vertex_light;
+
+    if(side != SIDE_TOP)
+        return 0;
+
+    if(!count_only) {
+        int16_t cx = W2C_COORD(this->x) * BLK_LEN + BLK_LEN / 2;
+        int16_t cy = W2C_COORD(this->y) * BLK_LEN;
+        int16_t cz = W2C_COORD(this->z) * BLK_LEN + BLK_LEN / 2;
+
+        int rot = this->block->metadata & 0x0F;
+        float angle = (float)rot * (3.14159265f / 8.0f);
+        int32_t c = (int32_t)(cosf(angle) * 65536.0f);
+        int32_t s = (int32_t)(sinf(angle) * 65536.0f);
+
+        uint8_t tex = blocks[this->block->type]->getTextureIndex(this, side);
+        uint8_t tx = TEX_OFFSET(TEXTURE_X(tex));
+        uint8_t ty = TEX_OFFSET(TEXTURE_Y(tex));
+
+        uint8_t luminance = blocks[this->block->type]->luminance;
+
+		uint8_t top_color    = DIM_LIGHT(vertex_light[5],  NULL,          false, luminance);
+		uint8_t bottom_color = DIM_LIGHT(vertex_light[1],  level_table_0, true,  luminance);
+		uint8_t side_color   = DIM_LIGHT(vertex_light[9],  level_table_1, true,  luminance);
+
+		/* front and back use the same thing*/
+		uint8_t front_back_color = DIM_LIGHT(vertex_light[17], level_table_2, true, luminance);
+
+
+        static const int16_t boxes[2][6] = {
+            {-16, 16, 0, 128, -16, 16},      /* post */
+            {-112, 112, 128, 256, -8, 8},    /* board */
+        };
+
+
+        static const uint8_t faces[6][4] = {
+		    {0, 2, 6, 4},
+		    {1, 5, 7, 3},
+			{2, 3, 7, 6},
+			{0, 4, 5, 1},
+			{0, 1, 3, 2},
+			{4, 6, 7, 5},
+		};
+
+
+        static const uint8_t face_uv[6][4][2] = {
+            {{0, 16}, {0, 0}, {16, 0}, {16, 16}},
+            {{16, 16}, {0, 16}, {0, 0}, {16, 0}},
+            {{0, 0}, {16, 0}, {16, 16}, {0, 16}},
+            {{0, 16}, {0, 0}, {16, 0}, {16, 16}},
+            {{16, 16}, {0, 16}, {0, 0}, {16, 0}},
+            {{0, 16}, {0, 0}, {16, 0}, {16, 16}},
+        };
+
+        for(int b = 0; b < 2; b++) {
+            int16_t xs[2] = {boxes[b][0], boxes[b][1]};
+            int16_t ys[2] = {boxes[b][2], boxes[b][3]};
+            int16_t zs[2] = {boxes[b][4], boxes[b][5]};
+
+            int16_t wx[8], wy[8], wz[8];
+
+            for(int i = 0; i < 8; i++) {
+                int32_t x = xs[i & 1];
+                int32_t y = ys[(i >> 1) & 1];
+                int32_t z = zs[(i >> 2) & 1];
+
+                wx[i] = (int16_t)(cx + ((x * c - z * s) >> 16));
+                wy[i] = (int16_t)(cy + y);
+                wz[i] = (int16_t)(cz + ((x * s + z * c) >> 16));
+            }
+
+            for(int f = 0; f < 6; f++) {
+                uint8_t color = (f == 2 || f == 3) ? top_color : side_color;
+
+                for(int k = 0; k < 4; k++) {
+                    uint8_t v = faces[f][k];
+                    displaylist_pos(d, wx[v], wy[v], wz[v]);
+                    displaylist_color(d, color);
+                    displaylist_texcoord(d, tx + face_uv[f][k][0],
+                                         ty + face_uv[f][k][1]);
+                }
+            }
+        }
+    }
+
+    return 12; /* 2 boxes * 6 faces = 12 quads */
+}
+
 size_t render_block_door(struct displaylist* d, struct block_info* this,
 						 enum side side, struct block_info* it,
 						 uint8_t* vertex_light, bool count_only) {
@@ -1436,6 +1760,7 @@ size_t render_block_door(struct displaylist* d, struct block_info* this,
 		side, vertex_light, !(this->block->metadata & 0x04),
 		this->block->metadata & 0x04, count_only);
 }
+
 
 size_t render_block_layer(struct displaylist* d, struct block_info* this,
 						  enum side side, struct block_info* it,
@@ -1480,6 +1805,8 @@ static uint8_t block_cracks_light[24];
 void render_block_init() {
 	displaylist_init(&block_cracks_dl, 48, false);
 	memset(block_cracks_light, 0xFF, sizeof(block_cracks_light));
+    for (int s = SIDE_TOP; s < SIDE_MAX; ++s) {
+    }
 }
 
 static uint8_t block_cracks_texture(struct block_info* this, enum side side) {

@@ -17,9 +17,12 @@
 	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <math.h>
+
 #include "../network/client_interface.h"
 #include "../network/inventory_logic.h"
 #include "../network/server_local.h"
+#include "../network/server_world.h"
 #include "blocks.h"
 
 static enum block_material getMaterial(struct block_info* this) {
@@ -38,73 +41,53 @@ getSideMask(struct block_info* this, enum side side, struct block_info* it) {
 	return face_occlusion_full();
 }
 
-static uint8_t getTextureIndex1(struct block_info* this, enum side side) {
-	switch(side) {
-		case SIDE_FRONT:
-			if(this->block->metadata == 2)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		case SIDE_BACK:
-			if(this->block->metadata == 3)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		case SIDE_RIGHT:
-			if(this->block->metadata == 5)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		case SIDE_LEFT:
-			if(this->block->metadata == 4)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		default: return tex_atlas_lookup(TEXAT_FURNACE_TOP);
+static enum side front_side(uint8_t metadata) {
+	switch(metadata) {
+		case 3: return SIDE_BACK;
+		case 4: return SIDE_LEFT;
+		case 5: return SIDE_RIGHT;
+		case 2:
+		default: return SIDE_FRONT;
 	}
 }
 
+static uint8_t getTextureIndex(struct block_info* this, enum side side,
+							   bool lit) {
+	enum side front = front_side(this->block->metadata);
+
+	if(side == front)
+		return tex_atlas_lookup(lit ? TEXAT_FURNACE_FRONT_LIT :
+									 TEXAT_FURNACE_FRONT);
+
+	if(side == SIDE_TOP || side == SIDE_BOTTOM)
+		return tex_atlas_lookup(TEXAT_FURNACE_TOP);
+
+	return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
+}
+
+static uint8_t getTextureIndex1(struct block_info* this, enum side side) {
+	return getTextureIndex(this, side, false);
+}
+
 static uint8_t getTextureIndex2(struct block_info* this, enum side side) {
-	switch(side) {
-		case SIDE_FRONT:
-			if(this->block->metadata == 2)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT_LIT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		case SIDE_BACK:
-			if(this->block->metadata == 3)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT_LIT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		case SIDE_RIGHT:
-			if(this->block->metadata == 5)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT_LIT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		case SIDE_LEFT:
-			if(this->block->metadata == 4)
-				return tex_atlas_lookup(TEXAT_FURNACE_FRONT_LIT);
-			else
-				return tex_atlas_lookup(TEXAT_FURNACE_SIDE);
-		default: return tex_atlas_lookup(TEXAT_FURNACE_TOP);
-	}
+	return getTextureIndex(this, side, true);
 }
 
 static bool onItemPlace(struct server_local* s, struct item_data* it,
 						struct block_info* where, struct block_info* on,
 						enum side on_side) {
-	int metadata = 0;
+
+	uint8_t metadata = 2;
 	double dx = s->player.x - (where->x + 0.5);
 	double dz = s->player.z - (where->z + 0.5);
 
-	if(fabs(dx) > fabs(dz)) {
-		metadata = (dx >= 0) ? 5 : 4;
-	} else {
-		metadata = (dz >= 0) ? 3 : 2;
-	}
+	if(fabs(dx) > fabs(dz))
+		metadata = dx >= 0 ? 5 : 4;
+	else
+		metadata = dz >= 0 ? 3 : 2;
 
 	struct block_data blk = (struct block_data) {
-		.type = it->id,
+		.type = BLOCK_FURNACE,
 		.metadata = metadata,
 		.sky_light = 0,
 		.torch_light = 0,
@@ -117,13 +100,52 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 		   (vec3) {s->player.x, s->player.y, s->player.z}, &blk_info))
 		return false;
 
-	server_world_set_block(&s->world, where->x, where->y, where->z, blk);
+	server_local_furnace_remove(s, where->x, where->y, where->z);
+
+	if(server_local_furnace_ensure(s, where->x, where->y, where->z) < 0)
+	    return false;
+
+	if(!server_world_set_block(s, where->x, where->y, where->z, blk)) {
+		server_local_furnace_remove(s, where->x, where->y, where->z);
+		return false;
+	}
+
 	return true;
+}
+
+static size_t getDroppedItem(struct block_info* this, struct item_data* it,
+							 struct random_gen* g, struct server_local* s) {
+	if(it) {
+		it->id = BLOCK_FURNACE;
+		it->durability = 0;
+		it->count = 1;
+	} else {
+		for(int i = 0; i < MAX_FURNACES; i++) {
+			if(s->furnace_pos[i].x == this->x
+			   && s->furnace_pos[i].y == this->y
+			   && s->furnace_pos[i].z == this->z) {
+				for(int j = 0; j < 3; j++) {
+					if(s->furnace_items[i][j].id) {
+						server_local_spawn_item(
+							(vec3) {this->x + 0.5F, this->y + 0.5F,
+									this->z + 0.5F},
+							&s->furnace_items[i][j], false, s);
+					}
+				}
+				break;
+			}
+		}
+		server_local_furnace_remove(s, this->x, this->y, this->z);	}
+
+	return 1;
 }
 
 static void onRightClick(struct server_local* s, struct item_data* it,
 						 struct block_info* where, struct block_info* on,
 						 enum side on_side) {
+	if(!on || !on->block)
+		return;
+
 	if(s->player.active_inventory == &s->player.inventory) {
 		clin_rpc_send(&(struct client_rpc) {
 			.type = CRPC_OPEN_WINDOW,
@@ -133,7 +155,8 @@ static void onRightClick(struct server_local* s, struct item_data* it,
 		});
 
 		struct inventory* inv = malloc(sizeof(struct inventory));
-		inventory_create(inv, &inventory_logic_furnace, s, FURNACE_SIZE);
+		inventory_create(inv, &inventory_logic_furnace, s, FURNACE_SIZE,
+						 on->x, on->y, on->z);
 		s->player.active_inventory = inv;
 	}
 }
@@ -144,7 +167,7 @@ struct block block_furnaceoff = {
 	.getBoundingBox = getBoundingBox,
 	.getMaterial = getMaterial,
 	.getTextureIndex = getTextureIndex1,
-	.getDroppedItem = block_drop_default,
+	.getDroppedItem = getDroppedItem,
 	.onRandomTick = NULL,
 	.onRightClick = onRightClick,
 	.transparent = false,
@@ -165,6 +188,7 @@ struct block block_furnaceoff = {
 		.max_stack = 64,
 		.renderItem = render_item_block,
 		.onItemPlace = onItemPlace,
+		.fuel = 0,
 		.render_data.block.has_default = true,
 		.render_data.block.default_metadata = 2,
 		.render_data.block.default_rotation = 0,
@@ -179,7 +203,7 @@ struct block block_furnaceon = {
 	.getBoundingBox = getBoundingBox,
 	.getMaterial = getMaterial,
 	.getTextureIndex = getTextureIndex2,
-	.getDroppedItem = block_drop_default,
+	.getDroppedItem = getDroppedItem,
 	.onRandomTick = NULL,
 	.onRightClick = onRightClick,
 	.transparent = false,
@@ -200,6 +224,7 @@ struct block block_furnaceon = {
 		.max_stack = 64,
 		.renderItem = render_item_block,
 		.onItemPlace = onItemPlace,
+		.fuel = 0,
 		.render_data.block.has_default = true,
 		.render_data.block.default_metadata = 2,
 		.render_data.block.default_rotation = 0,

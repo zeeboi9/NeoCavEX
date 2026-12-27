@@ -43,6 +43,7 @@ add_executable(cavex
 				source/block/block_ladder.c
 				source/block/block_lava.c
 				source/block/block_leaves.c
+				source/block/block_minecart.c
 				source/block/block_log.c
 				source/block/block_netherrack.c
 				source/block/block_noteblock.c
@@ -54,12 +55,14 @@ add_executable(cavex
 				source/block/block_pumpkin.c
 				source/block/block_rail.c
 				source/block/block_red_mushroom.c
+				source/block/block_redstone_wire.c
 				source/block/block_reed.c
 				source/block/block_rose.c
 				source/block/block_sand.c
 				source/block/block_sandstone.c
 				source/block/block_sapling.c
 				source/block/blocks.c
+				source/block/block_sign.c
 				source/block/block_slab.c
 				source/block/block_snow.c
 				source/block/block_spawner.c
@@ -73,11 +76,15 @@ add_executable(cavex
 				source/block/block_water.c
 				source/block/block_wool.c
 				source/block/block_workbench.c
+				source/block/block_tree2d.c
 				source/block/face_occlusion.c
+				source/block/block_sign_standing.c
 
 				source/entity/entity.c
 				source/entity/entity_local_player.c
 				source/entity/entity_item.c
+				source/entity/entity_minecart.c
+				source/entity/entity_monster.c
 
 				source/cNBT/buffer.c
 				source/cNBT/nbt_loading.c
@@ -87,10 +94,16 @@ add_executable(cavex
 
 				source/game/gui/screen_ingame.c
 				source/game/gui/screen_load_world.c
+				source/game/gui/screen_main.c
+				source/game/gui/screen_screenshots.c
+				source/game/gui/screen_settings.c
 				source/game/gui/screen_select_world.c
 				source/game/gui/screen_inventory.c
 				source/game/gui/screen_crafting.c
 				source/game/gui/screen_furnace.c
+				source/game/gui/screen_chest.c
+				source/game/gui/screen_sign.c
+				source/game/gui/screen_pause.c
 				source/game/gui/screen.c
 				source/game/camera.c
 				source/game/game_state.c
@@ -101,11 +114,31 @@ add_executable(cavex
 				source/item/tool.c
 				source/item/recipe.c
 				source/item/items/item_sugarcane.c
+				source/item/items/item_porkchop.c
+				source/item/items/item_porkchop_cooked.c
 				source/item/items/item_door.c
+				source/item/items/item_apple.c
+				source/item/items/item_apple_golden.c
+				source/item/items/item_fish.c
+				source/item/items/item_fish_cooked.c
+				source/item/items/item_bread.c
+				source/item/items/item_mushroom_stew.c
+				source/item/items/item_egg_zombie.c
+				source/item/items/item_flint_steel.c
+				source/item/items/item_seeds.c
+				source/item/items/item_bed.c
+				source/item/items/item_bucket.c
+				source/item/items/item_bucket_lava.c
+				source/item/items/item_bucket_water.c
+				source/item/items/item_minecart.c
+				source/item/items/item_redstone.c
+				source/item/items/item_sign.c
 
 				source/network/client_interface.c
+				source/network/complex_block_archive.c
 				source/network/level_archive.c
 				source/network/region_archive.c
+				source/network/tile_entity_archive.c
 				source/network/server_interface.c
 				source/network/server_local.c
 				source/network/server_world.c
@@ -113,10 +146,16 @@ add_executable(cavex
 				source/network/inventory_player.c
 				source/network/inventory_crafting.c
 				source/network/inventory_furnace.c
+				source/network/inventory_chest.c
+				source/network/inventory_sign.c
+
+				source/sound/oggplayer.c
+				source/sound/sounds.c
 
 				source/graphics/gfx_util.c
 				source/graphics/gui_util.c
 				source/graphics/render_block.c
+				source/graphics/render_entity.c
 				source/graphics/render_item.c
 				source/graphics/render_model.c
 				source/graphics/texture_atlas.c
@@ -142,6 +181,8 @@ add_executable(cavex
 				source/lodepng/lodepng.c
 
 				source/parson/parson.c
+
+				source/ini/ini.c
 			)
 
 target_compile_definitions(cavex PRIVATE PLATFORM_PC CGLM_ALL_UNALIGNED)

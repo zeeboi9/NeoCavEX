@@ -18,6 +18,7 @@
 */
 
 #include "../../graphics/gfx_util.h"
+#include "../../graphics/gfx_settings.h"
 #include "../../graphics/gui_util.h"
 #include "../../graphics/render_model.h"
 #include "../../network/server_interface.h"
@@ -122,6 +123,7 @@ static void screen_inventory_update(struct screen* s, float dt) {
 				.payload.window_click.slot = slots[selected_slot].slot,
 			});
 		}
+
 	} else if(input_pressed(IB_GUI_CLICK_ALT)) {
 		uint16_t action_id;
 		if(windowc_new_action(gstate.windows[WINDOWC_INVENTORY], &action_id,
@@ -134,6 +136,7 @@ static void screen_inventory_update(struct screen* s, float dt) {
 				.payload.window_click.slot = slots[selected_slot].slot,
 			});
 		}
+
 	}
 
 	pointer_available = input_pointer(&pointer_x, &pointer_y, &pointer_angle);
@@ -184,22 +187,22 @@ static void screen_inventory_update(struct screen* s, float dt) {
 		selected_slot = pointer_slot;
 		pointer_has_item = true;
 	} else {
-		if(input_pressed(IB_GUI_LEFT)) {
+		if(input_pressed(IB_GUI_LEFT) || input_pressed(IB_JS_GUI_LEFT)) {
 			selected_slot = slot_nearest[0];
 			pointer_has_item = false;
 		}
 
-		if(input_pressed(IB_GUI_RIGHT)) {
+		if(input_pressed(IB_GUI_RIGHT) || input_pressed(IB_JS_GUI_RIGHT)) {
 			selected_slot = slot_nearest[1];
 			pointer_has_item = false;
 		}
 
-		if(input_pressed(IB_GUI_UP)) {
+		if(input_pressed(IB_GUI_UP) || input_pressed(IB_JS_GUI_UP)) {
 			selected_slot = slot_nearest[2];
 			pointer_has_item = false;
 		}
 
-		if(input_pressed(IB_GUI_DOWN)) {
+		if(input_pressed(IB_GUI_DOWN) || input_pressed(IB_JS_GUI_DOWN)) {
 			selected_slot = slot_nearest[3];
 			pointer_has_item = false;
 		}
@@ -235,31 +238,34 @@ static void screen_inventory_render2D(struct screen* s, int width, int height) {
 					 - (off_y + 19 * 2),
 				 192.0F);
 
-	mat4 view;
-	glm_mat4_identity(view);
-	glm_translate(view, (vec3) {off_x + 52 * 2, off_y + 39 * 2, 0.0F});
-	glm_scale(view, (vec3) {3.75F, -3.75F, 1.0F});
-	glm_rotate_x(view, angle_y * 0.66F * 0.5F, view);
-	glm_rotate_y(view, angle_x * 0.5F, view);
-	glm_translate(view, (vec3) {0.0F, 10.0F, 0.0F});
+	// TODO: draw player sprite
+	#ifdef GFX_3D_ELEMENTS
+		mat4 view;
+		glm_mat4_identity(view);
+		glm_translate(view, (vec3) {off_x + 52 * 2, off_y + 39 * 2, 0.0F});
+		glm_scale(view, (vec3) {3.75F, -3.75F, 1.0F});
+		glm_rotate_x(view, angle_y * 0.66F * 0.5F, view);
+		glm_rotate_y(view, angle_x * 0.5F, view);
+		glm_translate(view, (vec3) {0.0F, 10.0F, 0.0F});
 
-	gfx_write_buffers(true, true, true);
-	struct item_data held_item, helmet, chestplate, leggings, boots;
-	render_model_player(
-		view, glm_deg(angle_y * 0.66F * 0.5F), glm_deg(angle_x * 0.5F), 0.0F,
-		0.0F, inventory_get_hotbar_item(inv, &held_item) ? &held_item : NULL,
-		inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 0, &helmet) ? &helmet :
-																	 NULL,
-		inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 1, &chestplate) ?
-			&chestplate :
-			NULL,
-		inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 2, &leggings) ?
-			&leggings :
-			NULL,
-		inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 3, &boots) ? &boots :
-																	NULL);
-	gfx_write_buffers(true, false, false);
-	gfx_matrix_modelview(GLM_MAT4_IDENTITY);
+		gfx_write_buffers(true, true, true);
+		struct item_data held_item, helmet, chestplate, leggings, boots;
+		render_model_player(
+			view, glm_deg(angle_y * 0.66F * 0.5F), glm_deg(angle_x * 0.5F), 0.0F,
+			0.0F, inventory_get_hotbar_item(inv, &held_item) ? &held_item : NULL,
+			inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 0, &helmet) ? &helmet :
+																		 NULL,
+			inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 1, &chestplate) ?
+				&chestplate :
+				NULL,
+			inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 2, &leggings) ?
+				&leggings :
+				NULL,
+			inventory_get_slot(inv, INVENTORY_SLOT_ARMOR + 3, &boots) ? &boots :
+																		NULL);
+		gfx_write_buffers(true, false, false);
+		gfx_matrix_modelview(GLM_MAT4_IDENTITY);
+	#endif
 
 	// draw items
 	for(size_t k = 0; k < slots_index; k++) {

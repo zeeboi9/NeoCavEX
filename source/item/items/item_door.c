@@ -49,12 +49,12 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 		metadata = (dz >= 0) ? 3 : 1;
 	}
 
-	server_world_set_block(&s->world, where->x, where->y, where->z,
+	server_world_set_block(s, where->x, where->y, where->z,
 						   (struct block_data) {
 							   .type = type,
 							   .metadata = metadata,
 						   });
-	server_world_set_block(&s->world, where->x, where->y + 1, where->z,
+	server_world_set_block(s, where->x, where->y + 1, where->z,
 						   (struct block_data) {
 							   .type = type,
 							   .metadata = metadata | 0x08,
@@ -66,6 +66,7 @@ struct item item_door_wood = {
 	.name = "Wooden Door",
 	.has_damage = false,
 	.max_stack = 1,
+	.fuel = 2,
 	.renderItem = render_item_flat,
 	.onItemPlace = onItemPlace,
 	.armor.is_armor = false,
@@ -82,6 +83,7 @@ struct item item_door_iron = {
 	.name = "Iron Door",
 	.has_damage = false,
 	.max_stack = 1,
+	.fuel = 0,
 	.renderItem = render_item_flat,
 	.onItemPlace = onItemPlace,
 	.armor.is_armor = false,

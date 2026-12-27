@@ -22,150 +22,202 @@
 #include "inventory_logic.h"
 #include "server_local.h"
 
+static struct item_data smelt_result(struct item_data input) {
+	switch(input.id) {
+		case ITEM_CLAY_BALL:
+			return (struct item_data) {
+				.id = ITEM_BRICK, .durability = 0, .count = 1};
+		case BLOCK_CACTUS:
+			return (struct item_data) {
+				.id = ITEM_DYE, .durability = 2, .count = 1};
+		case BLOCK_LOG:
+			return (struct item_data) {
+				.id = ITEM_COAL, .durability = 1, .count = 1};
+		case BLOCK_COBBLESTONE:
+			return (struct item_data) {
+				.id = BLOCK_STONE, .durability = 0, .count = 1};
+		case BLOCK_DIAMOND_ORE:
+			return (struct item_data) {
+				.id = ITEM_DIAMOND, .durability = 0, .count = 1};
+		case BLOCK_SAND:
+			return (struct item_data) {
+				.id = BLOCK_GLASS, .durability = 0, .count = 1};
+		case ITEM_FISH:
+			return (struct item_data) {
+				.id = ITEM_FISH_COOKED, .durability = 0, .count = 1};
+		case BLOCK_GOLD_ORE:
+			return (struct item_data) {
+				.id = ITEM_GOLD, .durability = 0, .count = 1};
+		case BLOCK_IRON_ORE:
+			return (struct item_data) {
+				.id = ITEM_IRON, .durability = 0, .count = 1};
+		case ITEM_PORKCHOP:
+			return (struct item_data) {
+				.id = ITEM_PORKCHOP_COOKED, .durability = 0, .count = 1};
+		default:
+			return (struct item_data) {0};
+	}
+}
+
 static bool inv_pre_action(struct inventory* inv, size_t slot, bool right,
 						   set_inv_slot_t changes) {
-	if(slot == FURNACE_SLOT_OUTPUT) {
-		struct item_data output;
-		if(!right && inventory_get_slot(inv, FURNACE_SLOT_OUTPUT, &output)) {
-			bool can_take = false;
-			bool default_action;
 
-			struct item_data picked;
-			if(inventory_get_picked_item(inv, &picked)) {
-				struct item* it_type = item_get(&picked);
 
-				if(it_type && picked.id == output.id
-				   && picked.durability == output.durability
-				   && picked.count + output.count <= it_type->max_stack) {
-					picked.count += output.count;
-					inventory_set_picked_item(inv, picked);
-					set_inv_slot_push(changes, SPECIAL_SLOT_PICKED_ITEM);
-					default_action = false;
-					can_take = true;
-				}
-			} else {
-				default_action = true;
-				can_take = true;
-			}
 
-			if(can_take) {
-				struct item_data it;
-				if(inventory_get_slot(inv, FURNACE_SLOT_INPUT, &it)
-				   && it.count > 1) {
-					it.count--;
-					inventory_set_slot(inv, FURNACE_SLOT_INPUT, it);
-				} else {
-					inventory_clear_slot(inv, FURNACE_SLOT_INPUT);
-				}
+	if(slot != FURNACE_SLOT_OUTPUT)
+		return true;
 
-				set_inv_slot_push(changes, FURNACE_SLOT_INPUT);
-				return default_action;
-			}
-		}
-
+	if(right)
 		return false;
+
+	struct item_data output;
+	if(!inventory_get_slot(inv, FURNACE_SLOT_OUTPUT, &output))
+		return false;
+
+	struct item_data picked;
+	if(!inventory_get_picked_item(inv, &picked)) {
+		set_inv_slot_push(changes, FURNACE_SLOT_OUTPUT);
+		set_inv_slot_push(changes, SPECIAL_SLOT_PICKED_ITEM);
+		return true;
 	}
 
-	return true;
+	struct item* type = item_get(&output);
+
+	if(type && picked.id == output.id
+	   && picked.durability == output.durability
+	   && picked.count + output.count <= type->max_stack) {
+		picked.count += output.count;
+		inventory_set_picked_item(inv, picked);
+		inventory_clear_slot(inv, FURNACE_SLOT_OUTPUT);
+		set_inv_slot_push(changes, FURNACE_SLOT_OUTPUT);
+		set_inv_slot_push(changes, SPECIAL_SLOT_PICKED_ITEM);
+	}
+
+	return false;
 }
 
 static void inv_post_action(struct inventory* inv, size_t slot, bool right,
-							bool accepted, set_inv_slot_t changes) {
-	if(slot == FURNACE_SLOT_INPUT || slot == FURNACE_SLOT_OUTPUT) {
-		struct item_data result = (struct item_data) {.count = 0};
-		struct item_data it;
+                            bool accepted, set_inv_slot_t changes) {
+	struct server_local* s = inv->user;
 
-		if(inventory_get_slot(inv, FURNACE_SLOT_INPUT, &it)) {
-			switch(it.id) {
-				case ITEM_CLAY_BALL:
-					result = (struct item_data) {
-						.id = ITEM_BRICK, .durability = 0, .count = 1};
-					break;
-				case BLOCK_CACTUS:
-					result = (struct item_data) {
-						.id = ITEM_DYE, .durability = 2, .count = 1};
-					break;
-				case BLOCK_LOG:
-					result = (struct item_data) {
-						.id = ITEM_COAL, .durability = 1, .count = 1};
-					break;
-				case BLOCK_COBBLESTONE:
-					result = (struct item_data) {
-						.id = BLOCK_STONE, .durability = 0, .count = 1};
-					break;
-				case BLOCK_DIAMOND_ORE:
-					result = (struct item_data) {
-						.id = ITEM_DIAMOND, .durability = 0, .count = 1};
-					break;
-				case BLOCK_SAND:
-					result = (struct item_data) {
-						.id = BLOCK_GLASS, .durability = 0, .count = 1};
-					break;
-				case ITEM_FISH:
-					result = (struct item_data) {
-						.id = ITEM_FISH_COOKED, .durability = 0, .count = 1};
-					break;
-				case BLOCK_GOLD_ORE:
-					result = (struct item_data) {
-						.id = ITEM_GOLD, .durability = 0, .count = 1};
-					break;
-				case BLOCK_IRON_ORE:
-					result = (struct item_data) {
-						.id = ITEM_IRON, .durability = 0, .count = 1};
-					break;
-				case ITEM_PORKCHOP:
-					result = (struct item_data) {.id = ITEM_PORKCHOP_COOKED,
-												 .durability = 0,
-												 .count = 1};
-					break;
-				default: break;
+	if(!accepted
+	   || (slot != FURNACE_SLOT_INPUT && slot != FURNACE_SLOT_FUEL))
+		return;
+
+	uint8_t fuel = server_local_furnace_get_fuel(
+		s, inv->x, inv->y, inv->z);
+	bool smelted = false;
+
+	for(;;) {
+		struct item_data input;
+		if(!inventory_get_slot(inv, FURNACE_SLOT_INPUT, &input))
+			break;
+
+		struct item_data result = smelt_result(input);
+		if(result.id == 0 || result.count == 0)
+			break;
+
+		struct item_data output;
+		bool has_output
+			= inventory_get_slot(inv, FURNACE_SLOT_OUTPUT, &output);
+
+		if(has_output) {
+			struct item* output_type = item_get(&output);
+			if(output.id != result.id
+			   || output.durability != result.durability
+			   || !output_type
+			   || output.count + result.count > output_type->max_stack)
+				break;
+		}
+
+		if(fuel == 0) {
+			struct item_data fuel_item;
+			if(!inventory_get_slot(inv, FURNACE_SLOT_FUEL, &fuel_item))
+				break;
+
+			struct item* fuel_type = item_get(&fuel_item);
+			if(!fuel_type || fuel_type->fuel == 0)
+				break;
+
+			fuel = fuel_type->fuel > 15 ? 15 : fuel_type->fuel;
+
+			if(fuel_item.count > 1) {
+				fuel_item.count--;
+				inventory_set_slot(inv, FURNACE_SLOT_FUEL, fuel_item);
+			} else {
+				inventory_clear_slot(inv, FURNACE_SLOT_FUEL);
+			}
+			set_inv_slot_push(changes, FURNACE_SLOT_FUEL);
+		}
+
+		fuel--;
+
+		if(has_output) {
+			output.count += result.count;
+			inventory_set_slot(inv, FURNACE_SLOT_OUTPUT, output);
+		} else {
+			inventory_set_slot(inv, FURNACE_SLOT_OUTPUT, result);
+		}
+		set_inv_slot_push(changes, FURNACE_SLOT_OUTPUT);
+
+		if(input.count > 1) {
+			input.count--;
+			inventory_set_slot(inv, FURNACE_SLOT_INPUT, input);
+		} else {
+			inventory_clear_slot(inv, FURNACE_SLOT_INPUT);
+		}
+		set_inv_slot_push(changes, FURNACE_SLOT_INPUT);
+
+		smelted = true;
+	}
+
+	if(smelted) {
+		server_local_furnace_set_fuel(s, inv->x, inv->y, inv->z, fuel);
+
+		struct block_data blk;
+		if(server_world_get_block(&s->world, inv->x, inv->y, inv->z, &blk)
+		   && (blk.type == BLOCK_FURNACE || blk.type == BLOCK_FURNACE_LIT)) {
+			uint8_t new_type
+				= fuel > 0 ? BLOCK_FURNACE_LIT : BLOCK_FURNACE;
+
+			if(blk.type != new_type) {
+				blk.type = new_type;
+				server_world_set_block(s, inv->x, inv->y, inv->z, blk);
 			}
 		}
-
-		if(result.count > 0) {
-			inventory_set_slot(inv, FURNACE_SLOT_OUTPUT, result);
-		} else {
-			inventory_clear_slot(inv, FURNACE_SLOT_OUTPUT);
-		}
-
-		set_inv_slot_push(changes, FURNACE_SLOT_OUTPUT);
 	}
 }
 
 static void inv_on_close(struct inventory* inv) {
-	struct server_local* s = inv->user;
+    struct server_local* s = inv->user;
 
-	set_inv_slot_t changes;
-	set_inv_slot_init(changes);
+    set_inv_slot_t changes;
+    set_inv_slot_init(changes);
 
-	inventory_clear_slot(inv, FURNACE_SLOT_OUTPUT);
-	set_inv_slot_push(changes, FURNACE_SLOT_OUTPUT);
+    int i = server_local_furnace_ensure(s, inv->x, inv->y, inv->z);
+    if(i >= 0) {
+        for(size_t k = 0; k <= (size_t)FURNACE_SLOT_OUTPUT; k++) {
+            s->furnace_items[i][k] = inv->items[k];
+            inventory_clear_slot(inv, k);
+            set_inv_slot_push(changes, k);
+        }
 
-	for(size_t k = FURNACE_SLOT_INPUT;
-		k < FURNACE_SLOT_INPUT + FURNACE_SIZE_INPUT; k++) {
-		struct item_data item;
-		inventory_get_slot(inv, k, &item);
+        server_world_mark_chunk_modified(&s->world, inv->x, inv->z);
+    }
 
-		if(item.id != 0) {
-			inventory_clear_slot(inv, k);
-			set_inv_slot_push(changes, k);
-			server_local_spawn_item(
-				(vec3) {s->player.x, s->player.y, s->player.z}, &item, true, s);
-		}
-	}
+    struct item_data picked_item;
+    if(inventory_get_picked_item(inv, &picked_item)) {
+        inventory_clear_picked_item(inv);
+        set_inv_slot_push(changes, SPECIAL_SLOT_PICKED_ITEM);
+        server_local_spawn_item(
+            (vec3) {s->player.x, s->player.y, s->player.z},
+            &picked_item, true, s);
+    }
 
-	struct item_data picked_item;
-	if(inventory_get_picked_item(inv, &picked_item)) {
-		inventory_clear_picked_item(inv);
-		set_inv_slot_push(changes, SPECIAL_SLOT_PICKED_ITEM);
-		server_local_spawn_item((vec3) {s->player.x, s->player.y, s->player.z},
-								&picked_item, true, s);
-	}
+    server_local_send_inv_changes(changes, inv, WINDOWC_FURNACE);
+    set_inv_slot_clear(changes);
 
-	server_local_send_inv_changes(changes, inv, WINDOWC_FURNACE);
-	set_inv_slot_clear(changes);
-
-	inventory_destroy(inv);
+    inventory_destroy(inv);
 }
 
 static bool inv_on_collect(struct inventory* inv, struct item_data* item) {
@@ -194,6 +246,15 @@ static void inv_on_create(struct inventory* inv) {
 
 	set_inv_slot_t changes;
 	set_inv_slot_init(changes);
+
+	int cache = server_local_furnace_ensure(s, inv->x, inv->y, inv->z);
+
+	if(cache >= 0) {
+		for(size_t k = 0; k <= (size_t)FURNACE_SLOT_OUTPUT; k++) {
+			inv->items[k] = s->furnace_items[cache][k];
+			set_inv_slot_push(changes, k);
+		}
+	}
 
 	for(size_t k = 0; k < INVENTORY_SIZE_HOTBAR; k++) {
 		inv->items[k + FURNACE_SLOT_HOTBAR]

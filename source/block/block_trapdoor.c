@@ -18,6 +18,7 @@
 */
 
 #include "../network/server_local.h"
+#include "../sound/sounds.h"
 #include "blocks.h"
 
 static enum block_material getMaterial(struct block_info* this) {
@@ -106,16 +107,60 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 		   (vec3) {s->player.x, s->player.y, s->player.z}, &blk_info))
 		return false;
 
-	server_world_set_block(&s->world, where->x, where->y, where->z, blk);
+	server_world_set_block(s, where->x, where->y, where->z, blk);
 	return true;
+}
+
+static bool is_powered(struct server_local* s, w_coord_t x, w_coord_t y,
+					   w_coord_t z) {
+	static const int dx[6] = {1, -1, 0, 0, 0, 0};
+	static const int dy[6] = {0, 0, 0, 0, 1, -1};
+	static const int dz[6] = {0, 0, 1, -1, 0, 0};
+
+	for(int i = 0; i < 6; i++) {
+		struct block_data nb;
+		if(!server_world_get_block(&s->world, x + dx[i], y + dy[i],
+								   z + dz[i], &nb))
+			continue;
+
+		uint8_t m = nb.metadata & 0x0F;
+
+		if((nb.type == BLOCK_REDSTONE_WIRE && m > 0)
+		   || nb.type == BLOCK_REDSTONE_TORCH_LIT
+		   || ((nb.type == BLOCK_STONE_PRESSURE_PLATE
+				|| nb.type == BLOCK_WOOD_PRESSURE_PLATE)
+			   && (m & 0x01)))
+			return true;
+	}
+
+	return false;
+}
+
+static void onNeighbourBlockChange(struct server_local* s,
+								   struct block_info* info) {
+	struct block_data cur = *info->block;
+
+	bool powered = is_powered(s, info->x, info->y, info->z);
+	uint8_t new_meta = (cur.metadata & 0x03) | (powered ? 0x04 : 0x00);
+
+	if((cur.metadata & 0x07) == new_meta)
+		return;
+
+	cur.metadata = new_meta;
+	server_world_set_block(s, info->x, info->y, info->z, cur);
 }
 
 static void onRightClick(struct server_local* s, struct item_data* it,
 						 struct block_info* where, struct block_info* on,
 						 enum side on_side) {
+	// redstone holds the trapdoor open; don't fight it by hand
+	if(is_powered(s, on->x, on->y, on->z))
+		return;
+
 	// flip open/closed state
 	on->block->metadata ^= 0x04;
-	server_world_set_block(&s->world, on->x, on->y, on->z, *on->block);
+	server_world_set_block(s, on->x, on->y, on->z, *on->block);
+	sound_door(true);
 }
 
 struct block block_trapdoor = {
@@ -125,6 +170,7 @@ struct block block_trapdoor = {
 	.getMaterial = getMaterial,
 	.getTextureIndex = getTextureIndex,
 	.getDroppedItem = block_drop_default,
+	.onNeighbourBlockChange = onNeighbourBlockChange,
 	.onRandomTick = NULL,
 	.onRightClick = onRightClick,
 	.transparent = false,
@@ -146,6 +192,7 @@ struct block block_trapdoor = {
 		.max_stack = 64,
 		.renderItem = render_item_block,
 		.onItemPlace = onItemPlace,
+		.fuel = 1,
 		.render_data.block.has_default = false,
 		.armor.is_armor = false,
 		.tool.type = TOOL_TYPE_ANY,

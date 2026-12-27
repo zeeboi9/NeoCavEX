@@ -18,12 +18,14 @@
 */
 
 #include <assert.h>
+#include <string.h>
 #include <m-lib/m-string.h>
 
 #include "../cNBT/nbt.h"
 
 #include "region_archive.h"
 #include "server_world.h"
+#include "tile_entity_archive.h"
 
 #define CHUNK_EXISTS(offset, sectors) ((offset) >= 2 && (sectors) >= 1)
 
@@ -205,11 +207,83 @@ bool region_archive_contains(struct region_archive* ra, w_coord_t x,
 	return true;
 }
 
+static nbt_node* read_chunk_nbt(FILE* f, w_coord_t x, w_coord_t z,
+								uint32_t offset, uint32_t sectors) {
+	if(fseek(f, offset * REGION_SECTOR_SIZE, SEEK_SET) != 0)
+		return NULL;
+
+	uint32_t length;
+	if(!fread_u32(&length, f) || length < 1
+	   || length + sizeof(uint32_t) > sectors * REGION_SECTOR_SIZE)
+		return NULL;
+
+	uint8_t type;
+	if(!fread(&type, sizeof(uint8_t), 1, f) || type > 3)
+		return NULL;
+
+	void* nbt_compressed = malloc(length - 1);
+
+	if(!nbt_compressed)
+		return NULL;
+
+	if(!fread(nbt_compressed, length - 1, 1, f)) {
+		free(nbt_compressed);
+		return NULL;
+	}
+
+	nbt_node* chunk = nbt_parse_compressed(nbt_compressed, length - 1);
+
+	free(nbt_compressed);
+
+	if(!chunk)
+		return NULL;
+
+	nbt_node* n_x = nbt_find_by_path(chunk, ".Level.xPos");
+	nbt_node* n_z = nbt_find_by_path(chunk, ".Level.zPos");
+
+	if(!n_x || !n_z || n_x->type != TAG_INT || n_z->type != TAG_INT
+	   || n_x->payload.tag_int != x || n_z->payload.tag_int != z) {
+		nbt_free(chunk);
+		return NULL;
+	}
+
+	return chunk;
+}
+
+static nbt_node* compound_get(nbt_node* compound, const char* name) {
+	if(!compound || compound->type != TAG_COMPOUND)
+		return NULL;
+
+	struct list_head* current;
+	list_for_each(current, &compound->payload.tag_compound->entry) {
+		nbt_node* node
+			= list_entry(current, struct nbt_list, entry)->data;
+
+		if(node && node->name && strcmp(node->name, name) == 0)
+			return node;
+	}
+
+	return NULL;
+}
+
+static nbt_node* level_get_array(nbt_node* level, const char* name,
+								 size_t length) {
+	nbt_node* node = compound_get(level, name);
+
+	if(!node || node->type != TAG_BYTE_ARRAY
+	   || (size_t)node->payload.tag_byte_array.length != length)
+		return NULL;
+
+	return node;
+}
+
 bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
-							   w_coord_t z, struct server_chunk* sc) {
+							   w_coord_t z, struct server_chunk* sc,
+							   struct server_local* s) {
 	assert(ra && sc);
 	bool chunk_exists;
-	assert(region_archive_contains(ra, x, z, &chunk_exists) && chunk_exists);
+	if(!region_archive_contains(ra, x, z, &chunk_exists) || !chunk_exists)
+		return false;
 
 	int rx = x & (REGION_SIZE - 1);
 	int rz = z & (REGION_SIZE - 1);
@@ -224,53 +298,11 @@ bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 	if(!f)
 		return false;
 
-	if(fseek(f, offset * REGION_SECTOR_SIZE, SEEK_SET) != 0) {
-		fclose(f);
-		return false;
-	}
-
-	uint32_t length;
-	if(!fread_u32(&length, f)
-	   || length + sizeof(uint32_t) > sectors * REGION_SECTOR_SIZE) {
-		fclose(f);
-		return false;
-	}
-
-	uint8_t type;
-	if(!fread(&type, sizeof(uint8_t), 1, f) || type > 3) {
-		fclose(f);
-		return false;
-	}
-
-	void* nbt_compressed = malloc(length - 1);
-
-	if(!nbt_compressed) {
-		fclose(f);
-		return false;
-	}
-
-	if(!fread(nbt_compressed, length - 1, 1, f)) {
-		free(nbt_compressed);
-		fclose(f);
-		return false;
-	}
-
-	nbt_node* chunk = nbt_parse_compressed(nbt_compressed, length - 1);
-
-	free(nbt_compressed);
+	nbt_node* chunk = read_chunk_nbt(f, x, z, offset, sectors);
 	fclose(f);
 
 	if(!chunk)
 		return false;
-
-	nbt_node* n_x = nbt_find_by_path(chunk, ".Level.xPos");
-	nbt_node* n_z = nbt_find_by_path(chunk, ".Level.zPos");
-
-	if(!n_x || !n_z || n_x->type != TAG_INT || n_z->type != TAG_INT
-	   || n_x->payload.tag_int != x || n_z->payload.tag_int != z) {
-		nbt_free(chunk);
-		return false;
-	}
 
 	nbt_node* n_blocks = nbt_find_by_path(chunk, ".Level.Blocks");
 	nbt_node* n_metadata = nbt_find_by_path(chunk, ".Level.Data");
@@ -308,6 +340,8 @@ bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 	sc->lighting_sky = n_skyl->payload.tag_byte_array.data;
 	sc->lighting_torch = n_torchl->payload.tag_byte_array.data;
 	sc->heightmap = n_height->payload.tag_byte_array.data;
+
+	tile_entity_import_chunk(chunk, s, sc, x, z);
 
 	nbt_free(chunk);
 
@@ -369,8 +403,29 @@ static bool file_overwrite_chunk(FILE* f, size_t offset, void* data,
 	return true;
 }
 
+static bool chunk_level_valid(nbt_node* level) {
+	return level_get_array(level, "Blocks",
+						   CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT)
+		&& level_get_array(level, "Data",
+						   CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT / 2)
+		&& level_get_array(level, "SkyLight",
+						   CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT / 2)
+		&& level_get_array(level, "BlockLight",
+						   CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT / 2)
+		&& level_get_array(level, "HeightMap", CHUNK_SIZE * CHUNK_SIZE);
+}
+
+static void replace_array(nbt_node* node, uint8_t* data, size_t length,
+						  nbt_node** borrowed, size_t* borrowed_count) {
+	free(node->payload.tag_byte_array.data);
+	node->payload.tag_byte_array.data = data;
+	node->payload.tag_byte_array.length = length;
+	borrowed[(*borrowed_count)++] = node;
+}
+
 bool region_archive_set_blocks(struct region_archive* ra, w_coord_t x,
-							   w_coord_t z, struct server_chunk* sc) {
+							   w_coord_t z, struct server_chunk* sc,
+							   struct server_local* s) {
 	assert(ra && sc);
 	assert(CHUNK_REGION_COORD(x) == ra->x && CHUNK_REGION_COORD(z) == ra->z);
 
@@ -379,6 +434,51 @@ bool region_archive_set_blocks(struct region_archive* ra, w_coord_t x,
 	// early exit
 	if(!f)
 		return false;
+
+	int rx = x & (REGION_SIZE - 1);
+	int rz = z & (REGION_SIZE - 1);
+
+	uint32_t offset = ra->offsets[rx + rz * REGION_SIZE] >> 8;
+	uint32_t sectors = ra->offsets[rx + rz * REGION_SIZE] & 0xFF;
+
+	// Try to keep unknown chunk data (entities and other tile entities).
+	nbt_node* parsed = NULL;
+	nbt_node* parsed_level = NULL;
+	nbt_node* parsed_tile_entities = NULL;
+
+	if(CHUNK_EXISTS(offset, sectors)) {
+		parsed = read_chunk_nbt(f, x, z, offset, sectors);
+
+		if(parsed) {
+			parsed_level = nbt_find_by_path(parsed, ".Level");
+			parsed_tile_entities
+				= compound_get(parsed_level, "TileEntities");
+
+			bool valid = parsed_level
+				&& parsed_level->type == TAG_COMPOUND
+				&& chunk_level_valid(parsed_level)
+				&& parsed_tile_entities
+				&& parsed_tile_entities->type == TAG_LIST;
+
+			if(!valid) {
+				nbt_free(parsed);
+				parsed = NULL;
+				parsed_level = NULL;
+				parsed_tile_entities = NULL;
+			}
+		}
+	}
+
+	struct nbt_list* new_tile_entities
+		= tile_entity_build_list(parsed_tile_entities, s, sc, x, z);
+
+	if(!new_tile_entities) {
+		if(parsed)
+			nbt_free(parsed);
+
+		fclose(f);
+		return false;
+	}
 
 	struct nbt_list root_list_sentinel = (struct nbt_list) {
 		.data = NULL,
@@ -471,20 +571,70 @@ bool region_archive_set_blocks(struct region_archive* ra, w_coord_t x,
 		list_add_tail(&level_list[k].entry, &level_list_sentinel.entry);
 	}
 
-	struct buffer res = nbt_dump_compressed(&root, STRAT_INFLATE);
+	nbt_node* root_ptr = &root;
+	bool root_heap = false;
+	nbt_node* borrowed[5];
+	size_t borrowed_count = 0;
 
-	if(!res.data)
+	if(parsed) {
+		root_ptr = parsed;
+		root_heap = true;
+
+		nbt_node* arrays[] = {
+			compound_get(parsed_level, "Blocks"),
+			compound_get(parsed_level, "Data"),
+			compound_get(parsed_level, "SkyLight"),
+			compound_get(parsed_level, "BlockLight"),
+			compound_get(parsed_level, "HeightMap"),
+		};
+		uint8_t* data[] = {
+			sc->ids,
+			sc->metadata,
+			sc->lighting_sky,
+			sc->lighting_torch,
+			sc->heightmap,
+		};
+		size_t lengths[] = {
+			CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT,
+			CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT / 2,
+			CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT / 2,
+			CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT / 2,
+			CHUNK_SIZE * CHUNK_SIZE,
+		};
+
+		for(size_t k = 0; k < sizeof(arrays) / sizeof(*arrays); k++)
+			replace_array(arrays[k], data[k], lengths[k], borrowed,
+						  &borrowed_count);
+
+		nbt_free_list(parsed_tile_entities->payload.tag_list);
+		parsed_tile_entities->payload.tag_list = new_tile_entities;
+	} else {
+		for(size_t k = 0; k < sizeof(level_list_nodes) / sizeof(*level_list_nodes);
+			k++) {
+			if(strcmp(level_list_nodes[k].name, "TileEntities") == 0)
+				level_list_nodes[k].payload.tag_list = new_tile_entities;
+		}
+	}
+
+	struct buffer res = nbt_dump_compressed(root_ptr, STRAT_INFLATE);
+
+	if(!res.data) {
+		if(root_heap) {
+			for(size_t k = 0; k < borrowed_count; k++)
+				borrowed[k]->type = TAG_INVALID;
+
+			nbt_free(parsed);
+		} else {
+			nbt_free_list(new_tile_entities);
+		}
+
+		fclose(f);
 		return false;
+	}
 
 	uint32_t new_data_sectors = (res.len + sizeof(uint32_t) + sizeof(uint8_t)
 								 + REGION_SECTOR_SIZE - 1)
 		/ REGION_SECTOR_SIZE;
-
-	int rx = x & (REGION_SIZE - 1);
-	int rz = z & (REGION_SIZE - 1);
-
-	uint32_t offset = ra->offsets[rx + rz * REGION_SIZE] >> 8;
-	uint32_t sectors = ra->offsets[rx + rz * REGION_SIZE] & 0xFF;
 
 	bool success = true;
 
@@ -552,5 +702,15 @@ bool region_archive_set_blocks(struct region_archive* ra, w_coord_t x,
 
 	fclose(f);
 	buffer_free(&res);
+
+	if(root_heap) {
+		for(size_t k = 0; k < borrowed_count; k++)
+			borrowed[k]->type = TAG_INVALID;
+
+		nbt_free(parsed);
+	} else {
+		nbt_free_list(new_tile_entities);
+	}
+
 	return success;
 }

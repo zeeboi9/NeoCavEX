@@ -28,10 +28,24 @@
 #include "../world.h"
 #include "level_archive.h"
 #include "server_world.h"
+#include "../entity/entity.h"
 
 #define MAX_REGIONS 4
 #define MAX_VIEW_DISTANCE 5 // in chunks
+#define MAX_HIGH_DETAIL_VIEW_DISTANCE 2
 #define MAX_CHUNKS ((MAX_VIEW_DISTANCE * 2 + 2) * (MAX_VIEW_DISTANCE * 2 + 2))
+#define MAX_HIGH_DETAIL_CHUNKS ((MAX_HIGH_DETAIL_VIEW_DISTANCE * 2 + 2) * (MAX_HIGH_DETAIL_VIEW_DISTANCE * 2 + 2))
+#define MAX_CHESTS 256
+#define MAX_CHEST_SLOTS 27
+#define MAX_SIGNS 256
+#define MAX_FURNACES 256
+
+#define MAX_OXYGEN 351
+#define OXYGEN_THRESHOLD 0
+
+struct complex_block_pos {
+	int x, y, z;
+};
 
 struct server_local {
 	struct random_gen rand_src;
@@ -43,20 +57,47 @@ struct server_local {
 		bool finished_loading;
 		struct inventory inventory;
 		struct inventory* active_inventory;
+		short health;
+		int oxygen;
+		int spawn_x, spawn_y, spawn_z;
+		float vel_y, old_vel_y;
+		int fall_y;
 	} player;
 	struct server_world world;
 	dict_entity_t entities;
+	struct complex_block_pos chest_pos[MAX_CHESTS];
+	struct item_data chest_items[MAX_CHESTS][MAX_CHEST_SLOTS];
+	struct item_data furnace_items[MAX_FURNACES][3];
+	struct complex_block_pos sign_pos[MAX_SIGNS];
+	char sign_texts[MAX_SIGNS][SIGN_SIZE];
+	struct complex_block_pos furnace_pos[MAX_FURNACES];
+	uint8_t furnace_fuel[MAX_FURNACES];
 	uint64_t world_time;
 	string_t level_name;
 	struct level_archive level;
+	bool paused;
+	ptime_t last_tick;
 };
 
 void server_local_create(struct server_local* s);
+int server_local_furnace_ensure(struct server_local* s, w_coord_t x,
+                                w_coord_t y, w_coord_t z);
+struct entity* server_local_spawn_minecart(vec3 pos, struct server_local* s);
 struct entity* server_local_spawn_item(vec3 pos, struct item_data* it,
 									   bool throw, struct server_local* s);
+struct entity* server_local_spawn_monster(vec3 pos, int monster_id,
+									   struct server_local* s);
 void server_local_spawn_block_drops(struct server_local* s,
 									struct block_info* blk_info);
 void server_local_send_inv_changes(set_inv_slot_t changes,
 								   struct inventory* inv, uint8_t window);
-
+void server_local_set_player_health(struct server_local* s, short new_health);
+int server_local_furnace_index(struct server_local* s, w_coord_t x,
+							   w_coord_t y, w_coord_t z);
+uint8_t server_local_furnace_get_fuel(struct server_local* s, w_coord_t x,
+									  w_coord_t y, w_coord_t z);
+void server_local_furnace_set_fuel(struct server_local* s, w_coord_t x,
+								   w_coord_t y, w_coord_t z, uint8_t fuel);
+void server_local_furnace_remove(struct server_local* s, w_coord_t x,
+								 w_coord_t y, w_coord_t z);
 #endif

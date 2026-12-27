@@ -24,7 +24,7 @@
 #include "render_block.h"
 #include "texture_atlas.h"
 
-int gutil_control_icon(int x, enum input_button b, char* str) {
+int gutil_control_icon(int x, enum input_button b, const char* str) {
 	int symbol, symbol_help;
 	enum input_category category;
 
@@ -36,9 +36,28 @@ int gutil_control_icon(int x, enum input_button b, char* str) {
 	int text_scale = 10;
 
 	gutil_texquad(x, gfx_height() - scale * 8 / 5, (symbol_help % 8) * 32,
-				  (symbol_help / 8) * 32 * 2, 32, 32 * 2, scale, scale);
+				  (symbol_help / 8) * 32, 32, 32, scale, scale);
 	gutil_text(x + scale + text_scale / 2,
 			   gfx_height() - scale * 8 / 5 + (scale - text_scale) / 2, str,
+			   text_scale, true);
+	return scale + text_scale + gutil_font_width(str, text_scale);
+}
+
+int gutil_button_icon(int x, int y, enum input_button b, char* str) {
+	int symbol, symbol_help;
+	enum input_category category;
+
+	if(!input_symbol(b, &symbol, &symbol_help, &category))
+		return 0;
+
+	gfx_bind_texture(&texture_controls);
+	int scale = 32;
+	int text_scale = 10;
+
+	gutil_texquad(x, y, (symbol_help % 8) * 32,
+				  (symbol_help / 8) * 32, 32, 32, scale, scale);
+	gutil_text(x + scale + text_scale / 2,
+			   y + (scale - text_scale) / 2, str,
 			   text_scale, true);
 	return scale + text_scale + gutil_font_width(str, text_scale);
 }
@@ -146,7 +165,7 @@ void gutil_reset_font(struct tex_gfx* tex) {
 	font_char_width[' '] = 4;
 }
 
-int gutil_font_width(char* str, int scale) {
+int gutil_font_width(const char* str, int scale) {
 	int x = 0;
 
 	int skip = 0;
@@ -176,7 +195,7 @@ static const uint8_t chat_colors[16][3] = {
 	{0xFF, 0xFF, 0xFF},
 };
 
-void gutil_text(int x, int y, char* str, int scale, bool shadow) {
+void gutil_text(int x, int y, const char* str, int scale, bool shadow) {
 	gfx_bind_texture(&texture_font);
 
 	int skip = 0;
