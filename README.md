@@ -59,7 +59,8 @@ there are a lot so I'm gonna link them https://github.com/yyy257/fCavEX/blob/mas
 
 ## Screenshot
 
-![[1796762726.png]]
+![ingame0](1796762726.png)
+
 
 ## Build instructions
 
