@@ -8,11 +8,11 @@ I took [xtreme800]'s fork and brought in newer merges from [jilleb] while adding
 
 
 ---
-**yyy257 Addisions**
+**yyy257 additions**
 
 there are a lot so I'm gonna link them https://github.com/yyy257/fCavEX/blob/master/CHANGES.md 
 
-**jilleb Addisions**
+**jilleb additions**
 
 * Redstone functionality: redstone torches, wires, pressure plates can power doors and trapdoors. It's an early version and wire placement doesn't look good yet. Pistons and repeaters are planned to be added as well.
 * Farming crops: dirt to farmland with a hoe, planting seeds to let crops grow
