@@ -55,7 +55,7 @@ static uint8_t getTextureIndex(struct block_info* this, enum side side) {
 }
 
 static size_t getDroppedItem(struct block_info* this, struct item_data* it,
-							 struct random_gen* g) {
+							 struct random_gen* g, struct server_local* s) {
 	bool drop_sapling = (rand_gen(g) % 16) == 0;
 
 	if(it && drop_sapling) {
@@ -81,7 +81,7 @@ static void onRandomTick(struct server_local* s, struct block_info* this) {
 		}
 	}
 
-	server_world_set_block(&s->world, this->x, this->y, this->z,
+	server_world_set_block(s, this->x, this->y, this->z,
 						   (struct block_data) {
 							   .type = BLOCK_AIR,
 							   .metadata = 0,
